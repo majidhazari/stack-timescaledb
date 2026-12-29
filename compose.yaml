@@ -1,0 +1,278 @@
+name: timescaledb
+
+x-db-image: &db-image timescale/timescaledb:2.32.3-pg18
+
+services:
+
+  # ==========================================
+  # TimescaleDB
+  # ==========================================
+  db:
+    image: *db-image
+    restart: unless-stopped
+    network_mode: host
+    stop_grace_period: 120s
+    shm_size: 1gb
+
+    depends_on:
+      certbot:
+        condition: service_healthy
+
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: app
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+      TIMESCALEDB_TELEMETRY: "off"
+
+    secrets:
+      - postgres_password
+
+    volumes:
+      - ./data:/var/lib/postgresql
+      - tls:/tls:ro
+      - socket:/var/run/postgresql
+
+    configs:
+      - source: pg_hba
+        target: /etc/pg_hba.conf
+
+    command:
+      - postgres
+      - -c
+      - listen_addresses=*
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/tls/current/fullchain.pem
+      - -c
+      - ssl_key_file=/tls/current/privkey.pem
+      - -c
+      - ssl_min_protocol_version=TLSv1.2
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - hba_file=/etc/pg_hba.conf
+      - -c
+      - unix_socket_directories=/var/run/postgresql
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - gosu postgres pg_isready -U postgres -d postgres
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  # ==========================================
+  # Certificate issuance and automatic renewal
+  # ==========================================
+  certbot:
+    image: certbot/dns-cloudflare:v5.12.1
+    restart: unless-stopped
+    init: true
+
+    environment:
+      DB_DOMAIN: ${DB_DOMAIN:-db1.devd.ir}
+      ACME_EMAIL: ${ACME_EMAIL:?required}
+
+    secrets:
+      - cloudflare_api_token
+
+    volumes:
+      - letsencrypt:/etc/letsencrypt
+      - tls:/tls
+
+    tmpfs:
+      - /run/acme:mode=0700
+
+    entrypoint: ["/bin/sh", "-ec"]
+
+    command:
+      - |
+        umask 077
+
+        printf 'dns_cloudflare_api_token = %s\n' \
+          "$$(cat /run/secrets/cloudflare_api_token)" \
+          > /run/acme/cloudflare.ini
+
+        chmod 600 /run/acme/cloudflare.ini
+        chmod 755 /tls
+
+        publish_certificates() {
+          python - <<'PY'
+        import os
+        import tempfile
+        from pathlib import Path
+
+        domain = os.environ["DB_DOMAIN"]
+        source = Path("/etc/letsencrypt/live") / domain
+        root = Path("/tls")
+        current = root / "current"
+
+        files = {
+            "fullchain.pem": 0o644,
+            "privkey.pem": 0o640,
+        }
+
+        contents = {
+            name: (source / name).read_bytes()
+            for name in files
+        }
+
+        # Do nothing if the certificate has not changed.
+        if all(
+            (current / name).exists()
+            and (current / name).read_bytes() == contents[name]
+            for name in files
+        ):
+            print("Certificates unchanged.", flush=True)
+            raise SystemExit(0)
+
+        # Publish a complete certificate/key pair.
+        generation = Path(
+            tempfile.mkdtemp(prefix="cert-", dir=root)
+        )
+
+        # GID 70 is postgres in the Alpine-based image.
+        os.chown(generation, 0, 70)
+        generation.chmod(0o750)
+
+        for name, mode in files.items():
+            destination = generation / name
+            destination.write_bytes(contents[name])
+            os.chown(destination, 0, 70)
+            destination.chmod(mode)
+
+        # Atomically switch to the new generation.
+        temporary = root / (generation.name + ".link")
+        temporary.symlink_to(generation.name)
+        os.replace(temporary, current)
+
+        print("New TLS certificates published.", flush=True)
+        PY
+        }
+
+        while true; do
+          echo "Checking Let's Encrypt certificates..."
+
+          if certbot certonly \
+            --dns-cloudflare \
+            --dns-cloudflare-credentials /run/acme/cloudflare.ini \
+            --dns-cloudflare-propagation-seconds 60 \
+            --cert-name "$$DB_DOMAIN" \
+            --keep-until-expiring \
+            --non-interactive \
+            --agree-tos \
+            --email "$$ACME_EMAIL" \
+            -d "$$DB_DOMAIN" \
+            && publish_certificates
+          then
+            echo "Certificate check successful."
+            sleep 43200
+          else
+            echo "Certificate operation failed. Retrying in 15 minutes."
+            sleep 900
+          fi
+        done
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >
+          test -s /tls/current/fullchain.pem &&
+          test -s /tls/current/privkey.pem
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 5m
+
+  # ==========================================
+  # Automatic PostgreSQL TLS reload
+  # ==========================================
+  tls-reloader:
+    image: *db-image
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    user: postgres
+
+    depends_on:
+      db:
+        condition: service_healthy
+
+    environment:
+      PGCONNECT_TIMEOUT: "5"
+
+    volumes:
+      - tls:/tls:ro
+      - socket:/var/run/postgresql:ro
+
+    tmpfs:
+      - /var/lib/postgresql
+
+    entrypoint: ["/bin/sh", "-ec"]
+
+    command:
+      - |
+        LAST=""
+
+        while true; do
+          CURRENT="$$(readlink /tls/current || true)"
+
+          if [ -n "$$CURRENT" ] && [ "$$CURRENT" != "$$LAST" ]; then
+            echo "Certificate change detected."
+
+            if RESULT="$$(psql \
+              -XAtq \
+              -v ON_ERROR_STOP=1 \
+              -h /var/run/postgresql \
+              -U postgres \
+              -d postgres \
+              -c 'SELECT pg_reload_conf();')" \
+              && [ "$$RESULT" = "t" ]
+            then
+              LAST="$$CURRENT"
+              echo "PostgreSQL configuration reload requested."
+            else
+              echo "Reload failed. Will retry."
+            fi
+          fi
+
+          sleep 30
+        done
+
+# ==========================================
+# Inline PostgreSQL configuration
+# ==========================================
+configs:
+  pg_hba:
+    content: |
+      # Local administration using peer authentication
+      local    all   all   peer
+
+      # Accept encrypted connections from HAProxy
+      hostssl  all   all   10.10.10.2/32  scram-sha-256
+
+      # Reject all other TCP connections
+      host     all   all   0.0.0.0/0      reject
+      host     all   all   ::/0           reject
+
+# ==========================================
+# Credentials
+# ==========================================
+secrets:
+  postgres_password:
+    environment: POSTGRES_PASSWORD
+
+  cloudflare_api_token:
+    environment: CLOUDFLARE_API_TOKEN
+
+# ==========================================
+# Persistent storage
+# ==========================================
+volumes:
+  tls:
+  letsencrypt:
+  socket:
