@@ -21,7 +21,7 @@ services:
     network_mode: none
 
     volumes:
-      - ./data:/var/lib/postgresql
+      - ./data:/pgdata
 
     entrypoint: ["/bin/sh", "-ec"]
 
@@ -30,9 +30,9 @@ services:
         PG_UID="$$(id -u postgres)"
         PG_GID="$$(id -g postgres)"
 
-        chown -R "$$PG_UID:$$PG_GID" /var/lib/postgresql
-        find /var/lib/postgresql -type d -exec chmod 700 {} +
-        find /var/lib/postgresql -type f -exec chmod 600 {} +
+        chown -R "$$PG_UID:$$PG_GID" /pgdata
+        find /pgdata -type d -exec chmod 700 {} +
+        find /pgdata -type f -exec chmod 600 {} +
 
   # ==========================================
   # TimescaleDB
@@ -57,12 +57,13 @@ services:
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
       TIMESCALEDB_TELEMETRY: "off"
+      PGDATA=/pgdata
 
     secrets:
       - postgres_password
 
     volumes:
-      - ./data:/var/lib/postgresql
+      - ./data:/pgdata
       - tls:/tls:ro
       - socket:/var/run/postgresql
 
