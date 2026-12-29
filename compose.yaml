@@ -27,15 +27,13 @@ services:
 
     command:
       - |
-        PG_UID="$$(id -u postgres)"
-        PG_GID="$$(id -g postgres)"
+        install -d -m 0700 \
+          -o "$$(id -u postgres)" \
+          -g "$$(id -g postgres)" \
+          /pgdata
 
-        chown -R "$$PG_UID:$$PG_GID" /pgdata
-        find /pgdata -type d -exec chmod 700 {} +
-        find /pgdata -type f -exec chmod 600 {} +
-
-  # ==========================================
-  # TimescaleDB
+    # ==========================================
+    # TimescaleDB
   # ==========================================
   db:
     image: *db-image
