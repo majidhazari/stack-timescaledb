@@ -69,6 +69,8 @@ services:
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
       TIMESCALEDB_TELEMETRY: "off"
       PGDATA: /pgdata
+      PGBACKREST_CONFIG: /etc/pgbackrest/pgbackrest.conf
+      PGBACKREST_STANZA: main
 
     secrets:
       - postgres_password
@@ -117,7 +119,12 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - pg_isready -h 127.0.0.1 -p 5432 -U postgres
+        - >
+          pg_isready
+          -h /var/run/postgresql
+          -p 5432
+          -U postgres
+          -d postgres
       interval: 10s
       timeout: 5s
       retries: 5
@@ -172,6 +179,9 @@ services:
       BACKUP_INCR_CRON: ${BACKUP_INCR_CRON:?required}
       BACKUP_CHECK_CRON: ${BACKUP_CHECK_CRON:?required}
       BACKUP_VERIFY_CRON: ${BACKUP_VERIFY_CRON:?required}
+
+      PGBACKREST_CONFIG: /etc/pgbackrest/pgbackrest.conf
+      PGBACKREST_STANZA: main
 
     volumes:
       - ./data:/pgdata:ro
