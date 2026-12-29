@@ -4,9 +4,9 @@ x-db-image: &db-image ${TIMESCALEDB_IMAGE:?required}
 x-logging: &default-logging
   driver: local
   options:
-    max-size: "5m"
-    max-file: "3"
-    compress: "false"
+    max-size: "20m"
+    max-file: "5"
+    compress: "true"
 
 services:
 
