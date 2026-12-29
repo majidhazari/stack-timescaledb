@@ -1,6 +1,12 @@
 name: timescaledb
 
 x-db-image: &db-image timescale/timescaledb:2.32.3-pg18
+x-logging: &default-logging
+  driver: local
+  options:
+    max-size: "5m"
+    max-file: "3"
+    compress: "false"
 
 services:
 
@@ -9,6 +15,7 @@ services:
   # ==========================================
   db:
     image: *db-image
+    logging: *default-logging
     restart: unless-stopped
     network_mode: host
     stop_grace_period: 120s
@@ -70,6 +77,7 @@ services:
   # ==========================================
   certbot:
     image: certbot/dns-cloudflare:v5.12.1
+    logging: *default-logging
     restart: unless-stopped
     init: true
 
@@ -193,6 +201,7 @@ services:
   # ==========================================
   tls-reloader:
     image: *db-image
+    logging: *default-logging
     restart: unless-stopped
     init: true
     network_mode: none
