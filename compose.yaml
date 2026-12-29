@@ -44,9 +44,10 @@ services:
           -o "$$PG_UID" -g "$$PG_GID" \
           /var/run/postgresql
 
-    # ==========================================
-    # TimescaleDB
+
   # ==========================================
+  # TimescaleDB
+  # ========================================== 
   db:
     image: *db-image
     logging: *default-logging
@@ -126,13 +127,37 @@ services:
   # Automated pgBackRest backups
   # ==========================================
   backup:
-    image: *db-image
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM ${TIMESCALEDB_IMAGE:?required}
+
+        USER root
+
+        ARG TARGETARCH
+
+        RUN set -eux; \
+            case "$$TARGETARCH" in \
+              amd64) SHA=c98bbf82c5f648aaac8708c182cc83046fe48423 ;; \
+              arm64) SHA=5ef4ccc3d43f12d0f6c3763758bc37cc4e5af76e ;; \
+              *) exit 1 ;; \
+            esac; \
+            curl -fsSL --retry 3 \
+              "https://github.com/aptible/supercronic/releases/download/v0.2.39/supercronic-linux-$$TARGETARCH" \
+              -o /usr/local/bin/supercronic; \
+            echo "$$SHA  /usr/local/bin/supercronic" | sha1sum -c -; \
+            chmod 755 /usr/local/bin/supercronic; \
+            command -v flock; \
+            command -v jq
+
+        USER postgres
+
     logging: *default-logging
     restart: unless-stopped
     init: true
     user: postgres
     network_mode: none
-    stop_grace_period: 5m
+    stop_grace_period: 30m
 
     depends_on:
       db:
@@ -140,7 +165,13 @@ services:
 
     environment:
       PGDATA: /pgdata
-      TZ: UTC
+      TZ: ${BACKUP_TZ:-UTC}
+
+      BACKUP_FULL_CRON: ${BACKUP_FULL_CRON:?required}
+      BACKUP_DIFF_CRON: ${BACKUP_DIFF_CRON:?required}
+      BACKUP_INCR_CRON: ${BACKUP_INCR_CRON:?required}
+      BACKUP_CHECK_CRON: ${BACKUP_CHECK_CRON:?required}
+      BACKUP_VERIFY_CRON: ${BACKUP_VERIFY_CRON:?required}
 
     volumes:
       - ./data:/pgdata:ro
@@ -152,67 +183,61 @@ services:
 
     command:
       - |
-        STATE=/backups/scheduler
+        umask 077
 
-        echo "Initializing pgBackRest..."
+        CRONTAB=/tmp/backup.crontab
+        LOCK=/backups/scheduler/job.lock
 
+        # Generate crontab from environment variables.
+        {
+          printf '%s flock -w 3600 %s pgbackrest --stanza=main --type=full backup\n' \
+            "$$BACKUP_FULL_CRON" "$$LOCK"
+
+          printf '%s flock -w 3600 %s pgbackrest --stanza=main --type=diff backup\n' \
+            "$$BACKUP_DIFF_CRON" "$$LOCK"
+
+          printf '%s flock -w 3600 %s pgbackrest --stanza=main --type=incr backup\n' \
+            "$$BACKUP_INCR_CRON" "$$LOCK"
+
+          printf '%s flock -w 3600 %s pgbackrest --stanza=main check\n' \
+            "$$BACKUP_CHECK_CRON" "$$LOCK"
+
+          printf '%s flock -w 3600 %s pgbackrest --stanza=main verify\n' \
+            "$$BACKUP_VERIFY_CRON" "$$LOCK"
+        } > "$$CRONTAB"
+
+        # Validate cron expressions.
+        supercronic -test "$$CRONTAB"
+
+        # Initialize and validate pgBackRest.
         until pgbackrest --stanza=main stanza-create \
           && pgbackrest --stanza=main check
         do
-          echo "Initialization failed. Retrying in 60 seconds."
+          echo "pgBackRest initialization failed."
           sleep 60
         done
 
-        echo "Backup scheduler started."
+        # Create the first full backup if none exists.
+        INFO="$$(pgbackrest --stanza=main --output=json info)"
 
-        while true; do
-          DAY="$$(date -u +%F)"
-          DOW="$$(date -u +%w)"
-          HOUR="$$(date -u +%-H)"
+        if ! printf '%s' "$$INFO" | \
+          jq -e 'any(.[].backup[]?; .type == "full")' > /dev/null
+        then
+          echo "Creating initial full backup..."
 
-          WEEK="$$(date -u -d "$$DOW days ago" +%F)"
-          SLOT="$$DAY-$$((HOUR / 6))"
+          until flock -w 3600 "$$LOCK" \
+            pgbackrest --stanza=main --type=full backup
+          do
+            echo "Backup failed. Retrying in 15 minutes."
+            sleep 900
+          done
+        fi
 
-          LAST_FULL="$$(cat "$$STATE/full" 2>/dev/null || true)"
-          LAST_DAILY="$$(cat "$$STATE/daily" 2>/dev/null || true)"
-          LAST_SLOT="$$(cat "$$STATE/slot" 2>/dev/null || true)"
+        echo "Backup schedule:"
+        cat "$$CRONTAB"
 
-          TYPE=""
-
-          if [ "$$LAST_FULL" != "$$WEEK" ]; then
-            TYPE=full
-          elif [ "$$LAST_DAILY" != "$$DAY" ]; then
-            TYPE=diff
-          elif [ "$$LAST_SLOT" != "$$SLOT" ]; then
-            TYPE=incr
-          fi
-
-          if [ -n "$$TYPE" ]; then
-            echo "Starting $$TYPE backup..."
-
-            if pgbackrest --stanza=main --type="$$TYPE" backup; then
-
-              if [ "$$TYPE" = "full" ]; then
-                echo "$$WEEK" > "$$STATE/full"
-              fi
-
-              if [ "$$TYPE" = "full" ] || [ "$$TYPE" = "diff" ]; then
-                echo "$$DAY" > "$$STATE/daily"
-              fi
-
-              echo "$$SLOT" > "$$STATE/slot"
-
-              echo "$$TYPE backup completed successfully."
-            else
-              echo "Backup failed. Retrying in 15 minutes."
-              sleep 900
-              continue
-            fi
-          fi
-
-          sleep 60
-        done
-
+        exec supercronic "$$CRONTAB"
+        
   # ==========================================
   # Certificate issuance and automatic renewal
   # ==========================================
