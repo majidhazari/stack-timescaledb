@@ -1,6 +1,6 @@
 name: timescaledb
 
-x-db-image: &db-image timescale/timescaledb:2.32.3-pg18
+x-db-image: &db-image ${TIMESCALEDB_IMAGE:-timescale/timescaledb:2.32.3-pg18}
 x-logging: &default-logging
   driver: local
   options:
@@ -76,7 +76,7 @@ services:
   # Certificate issuance and automatic renewal
   # ==========================================
   certbot:
-    image: certbot/dns-cloudflare:v5.12.1
+    image: ${CERTBOT_IMAGE:-certbot/dns-cloudflare:v5.12.1}
     logging: *default-logging
     restart: unless-stopped
     init: true
