@@ -91,7 +91,7 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - gosu postgres pg_isready -U postgres -d postgres
+        - pg_isready -h 127.0.0.1 -p 5432 -U postgres
       interval: 10s
       timeout: 5s
       retries: 5
