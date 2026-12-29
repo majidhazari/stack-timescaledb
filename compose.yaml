@@ -22,6 +22,7 @@ services:
 
     volumes:
       - ./data:/pgdata
+      - ./backups:/backups/pgbackrest
 
     entrypoint: ["/bin/sh", "-ec"]
 
@@ -30,7 +31,8 @@ services:
         install -d -m 0700 \
           -o "$$(id -u postgres)" \
           -g "$$(id -g postgres)" \
-          /pgdata
+          /pgdata \
+          /backups/pgbackrest
 
     # ==========================================
     # TimescaleDB
@@ -62,6 +64,7 @@ services:
 
     volumes:
       - ./data:/pgdata
+      - ./backups:/backups/pgbackrest
       - tls:/tls:ro
       - socket:/var/run/postgresql
 
@@ -87,6 +90,17 @@ services:
       - hba_file=/etc/pg_hba.conf
       - -c
       - unix_socket_directories=/var/run/postgresql
+      # Point-in-time recovery (PITR)
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=pgbackrest --stanza=main archive-push %p
+      - -c
+      - archive_timeout=60s
+      - -c
+      - wal_compression=on
 
     healthcheck:
       test:
