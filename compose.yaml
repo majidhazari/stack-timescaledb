@@ -143,14 +143,14 @@ services:
             tempfile.mkdtemp(prefix="cert-", dir=root)
         )
 
-        # GID 70 is postgres in the Alpine-based image.
-        os.chown(generation, 0, 70)
+        # GID 1000 is postgres in the Alpine-based image.
+        os.chown(generation, 0, 1000)
         generation.chmod(0o750)
 
         for name, mode in files.items():
             destination = generation / name
             destination.write_bytes(contents[name])
-            os.chown(destination, 0, 70)
+            os.chown(destination, 0, 1000)
             destination.chmod(mode)
 
         # Atomically switch to the new generation.
