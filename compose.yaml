@@ -68,7 +68,7 @@ services:
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
       TIMESCALEDB_TELEMETRY: "off"
-      PGDATA=/pgdata
+      PGDATA: /pgdata
 
     secrets:
       - postgres_password
@@ -237,7 +237,7 @@ services:
         cat "$$CRONTAB"
 
         exec supercronic "$$CRONTAB"
-        
+
   # ==========================================
   # Certificate issuance and automatic renewal
   # ==========================================
