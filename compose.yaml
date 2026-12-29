@@ -11,6 +11,30 @@ x-logging: &default-logging
 services:
 
   # ==========================================
+  # PostgreSQL data directory permissions
+  # ==========================================
+  db-permissions:
+    image: *db-image
+    logging: *default-logging
+    restart: "no"
+    user: root
+    network_mode: none
+
+    volumes:
+      - ./data:/var/lib/postgresql
+
+    entrypoint: ["/bin/sh", "-ec"]
+
+    command:
+      - |
+        PG_UID="$$(id -u postgres)"
+        PG_GID="$$(id -g postgres)"
+
+        chown -R "$$PG_UID:$$PG_GID" /var/lib/postgresql
+        find /var/lib/postgresql -type d -exec chmod 700 {} +
+        find /var/lib/postgresql -type f -exec chmod 600 {} +
+
+  # ==========================================
   # TimescaleDB
   # ==========================================
   db:
@@ -22,6 +46,8 @@ services:
     shm_size: 1gb
 
     depends_on:
+      db-permissions:
+        condition: service_completed_successfully
       certbot:
         condition: service_healthy
 
