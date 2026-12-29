@@ -214,11 +214,13 @@ services:
       test:
         - CMD-SHELL
         - >
-          test -s /tls/current/fullchain.pem &&
-          test -s /tls/current/privkey.pem
-      interval: 10s
+          test -s /tls/current/privkey.pem &&
+          openssl x509
+          -in /tls/current/fullchain.pem
+          -noout -checkend 86400
+      interval: 1m
       timeout: 5s
-      retries: 12
+      retries: 5
       start_period: 5m
 
   # ==========================================
