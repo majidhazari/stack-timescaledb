@@ -22,17 +22,27 @@ services:
 
     volumes:
       - ./data:/pgdata
-      - ./backups:/backups/pgbackrest
+      - ./backups:/backups
+      - socket:/var/run/postgresql
 
     entrypoint: ["/bin/sh", "-ec"]
 
     command:
       - |
+        PG_UID="$$(id -u postgres)"
+        PG_GID="$$(id -g postgres)"
+
         install -d -m 0700 \
-          -o "$$(id -u postgres)" \
-          -g "$$(id -g postgres)" \
+          -o "$$PG_UID" -g "$$PG_GID" \
           /pgdata \
-          /backups/pgbackrest
+          /backups \
+          /backups/pgbackrest \
+          /backups/lock \
+          /backups/scheduler
+
+        install -d -m 0775 \
+          -o "$$PG_UID" -g "$$PG_GID" \
+          /var/run/postgresql
 
     # ==========================================
     # TimescaleDB
@@ -65,6 +75,7 @@ services:
     volumes:
       - ./data:/pgdata
       - ./backups:/backups/pgbackrest
+      - ./pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro
       - tls:/tls:ro
       - socket:/var/run/postgresql
 
@@ -90,7 +101,7 @@ services:
       - hba_file=/etc/pg_hba.conf
       - -c
       - unix_socket_directories=/var/run/postgresql
-      # Point-in-time recovery (PITR)
+      # Point-in-time recovery
       - -c
       - wal_level=replica
       - -c
@@ -110,6 +121,97 @@ services:
       timeout: 5s
       retries: 5
       start_period: 60s
+
+  # ==========================================
+  # Automated pgBackRest backups
+  # ==========================================
+  backup:
+    image: *db-image
+    logging: *default-logging
+    restart: unless-stopped
+    init: true
+    user: postgres
+    network_mode: none
+    stop_grace_period: 5m
+
+    depends_on:
+      db:
+        condition: service_healthy
+
+    environment:
+      PGDATA: /pgdata
+      TZ: UTC
+
+    volumes:
+      - ./data:/pgdata:ro
+      - ./backups:/backups
+      - ./pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro
+      - socket:/var/run/postgresql:ro
+
+    entrypoint: ["/bin/sh", "-ec"]
+
+    command:
+      - |
+        STATE=/backups/scheduler
+
+        echo "Initializing pgBackRest..."
+
+        until pgbackrest --stanza=main stanza-create \
+          && pgbackrest --stanza=main check
+        do
+          echo "Initialization failed. Retrying in 60 seconds."
+          sleep 60
+        done
+
+        echo "Backup scheduler started."
+
+        while true; do
+          DAY="$$(date -u +%F)"
+          DOW="$$(date -u +%w)"
+          HOUR="$$(date -u +%-H)"
+
+          WEEK="$$(date -u -d "$$DOW days ago" +%F)"
+          SLOT="$$DAY-$$((HOUR / 6))"
+
+          LAST_FULL="$$(cat "$$STATE/full" 2>/dev/null || true)"
+          LAST_DAILY="$$(cat "$$STATE/daily" 2>/dev/null || true)"
+          LAST_SLOT="$$(cat "$$STATE/slot" 2>/dev/null || true)"
+
+          TYPE=""
+
+          if [ "$$LAST_FULL" != "$$WEEK" ]; then
+            TYPE=full
+          elif [ "$$LAST_DAILY" != "$$DAY" ]; then
+            TYPE=diff
+          elif [ "$$LAST_SLOT" != "$$SLOT" ]; then
+            TYPE=incr
+          fi
+
+          if [ -n "$$TYPE" ]; then
+            echo "Starting $$TYPE backup..."
+
+            if pgbackrest --stanza=main --type="$$TYPE" backup; then
+
+              if [ "$$TYPE" = "full" ]; then
+                echo "$$WEEK" > "$$STATE/full"
+              fi
+
+              if [ "$$TYPE" = "full" ] || [ "$$TYPE" = "diff" ]; then
+                echo "$$DAY" > "$$STATE/daily"
+              fi
+
+              echo "$$SLOT" > "$$STATE/slot"
+
+              echo "$$TYPE backup completed successfully."
+            else
+              echo "Backup failed. Retrying in 15 minutes."
+              sleep 900
+              continue
+            fi
+          fi
+
+          sleep 60
+        done
 
   # ==========================================
   # Certificate issuance and automatic renewal
