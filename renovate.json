@@ -20,6 +20,13 @@
       "versioningTemplate": "docker"
     }
   ],
+  "packageRules": [
+    {
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["timescale/timescaledb-ha"],
+      "versioning": "regex:^pg(?<compatibility>\\d+)\\.(?<build>\\d+)-ts(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    }
+  ],
   "major": {
     "dependencyDashboardApproval": true
   }
