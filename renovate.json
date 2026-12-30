@@ -1,6 +1,26 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": [
-    "config:recommended"
-  ]
+  "extends": ["config:recommended"],
+  "automerge": false,
+  "enabledManagers": [
+    "docker-compose",
+    "custom.regex"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/(^|/)\\.env\\.sample$/",
+        "/(^|/)\\.env\\.example$/"
+      ],
+      "matchStrings": [
+        "(?:^|\\r?\\n)[ \\t]*[A-Z0-9_]+_IMAGE[ \\t]*=[ \\t]*['\"]?(?<depName>[^\\s'\"@]+):(?<currentValue>[\\w][\\w.-]*)"
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    }
+  ],
+  "major": {
+    "dependencyDashboardApproval": true
+  }
 }
